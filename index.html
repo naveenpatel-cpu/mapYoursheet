@@ -1,0 +1,305 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Excel Multi-upload & Column Mapping → Consolidate</title>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    .box { border: 1px solid #ddd; padding: 12px; margin-bottom: 14px; border-radius:6px; }
+    label { font-weight:600; display:block; margin-bottom:6px; }
+    select,input,button,textarea { font-size:14px; padding:6px; margin:4px 0; }
+    .file-block { background:#fafafa; padding:10px; margin-top:8px; border-radius:6px; }
+    .mapping-row { display:flex; gap:8px; align-items:center; margin-bottom:6px; }
+    .mapping-row span { min-width:200px; display:inline-block; word-break:break-word; }
+    .small { font-size:12px; color:#666; }
+  </style>
+</head>
+<body>
+
+<h3  style="display: flex;justify-content: space-between;"> <img src="https://jioinsure.in/images/jio_insure_logo.svg" alt="A descriptive alt text"> Solution By Jioinsure IT </h3>
+  <h2>Upload multiple Excel files → Map columns → Download consolidated Excel</h2>
+
+  <div class="box">
+    <label>1) Select Excel files (you can select multiple)</label>
+    <input id="files" type="file" accept=".xlsx,.xls,.csv" multiple />
+    <div class="small">Supported formats: .xlsx, .xls, .csv</div>
+  </div>
+
+  <div class="box">
+    <label>2) Define target columns for consolidated sheet (comma-separated)</label>
+    <input id="targetCols" type="text" placeholder="e.g. Name,Email,Phone,Address" style="width:60%" />
+    <div class="small">Example: <code>Name,Email,Phone,Address</code></div>
+  </div>
+
+  <div class="box" id="filesMeta">
+    <label>3) File headers & mapping (map each source header to a target column)</label>
+    <div id="fileMappings">No files selected yet.</div>
+  </div>
+
+  <div style="display:flex;gap:10px">
+    <button id="buildMappingBtn">Auto-populate mappings</button>
+    <button id="generateBtn" disabled>Generate consolidated Excel</button>
+    <button id="resetBtn">Reset</button>
+  </div>
+
+  <hr/>
+
+  <div id="log" class="small"></div>
+
+<script>
+  // Store parsed files meta
+  const parsedFiles = []; // {fileName, headers: [], rows: [obj,...], mapping: {sourceHeader: targetColOrIgnore}}
+  const filesInput = document.getElementById('files');
+  const fileMappingsDiv = document.getElementById('fileMappings');
+  const targetColsInput = document.getElementById('targetCols');
+  const buildMappingBtn = document.getElementById('buildMappingBtn');
+  const generateBtn = document.getElementById('generateBtn');
+  const resetBtn = document.getElementById('resetBtn');
+  const logDiv = document.getElementById('log');
+
+  filesInput.addEventListener('change', async (e) => {
+    resetParsed();
+    const files = Array.from(e.target.files);
+    if (!files.length) return;
+    log('Parsing files...');
+
+    for (const f of files) {
+      try {
+        await parseFile(f);
+      } catch (err) {
+        console.error(err);
+        log('Error parsing file: ' + f.name);
+      }
+    }
+    renderFileMappings();
+    generateBtn.disabled = false;
+    log('Files parsed. Define target columns and mapping, then click "Generate consolidated Excel".');
+  });
+
+  buildMappingBtn.addEventListener('click', () => {
+    autoPopulateMappings();
+    renderFileMappings(); // refresh selects
+  });
+
+  generateBtn.addEventListener('click', () => {
+    try {
+      const targetCols = cleanTargetCols();
+      if (!targetCols.length) {
+        alert('Please enter target columns.');
+        return;
+      }
+      createConsolidatedWorkbook(targetCols);
+    } catch (err) {
+      console.error(err);
+      alert('Error: ' + err.message);
+    }
+  });
+
+  resetBtn.addEventListener('click', () => {
+    filesInput.value = '';
+    targetColsInput.value = '';
+    resetParsed();
+    fileMappingsDiv.innerHTML = 'No files selected yet.';
+    generateBtn.disabled = true;
+    log('');
+  });
+
+  function log(msg) { logDiv.textContent = msg; }
+
+  function resetParsed() {
+    parsedFiles.length = 0;
+  }
+
+  function cleanTargetCols() {
+    const text = targetColsInput.value || '';
+    return text.split(',').map(s => s.trim()).filter(s => s);
+  }
+
+  function parseFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        const data = e.target.result;
+        let workbook;
+        try {
+          workbook = XLSX.read(data, {type:'array'});
+        } catch (err) {
+          reject(err);
+          return;
+        }
+        // take first sheet
+        const sheetName = workbook.SheetNames[0];
+        const ws = workbook.Sheets[sheetName];
+        const json = XLSX.utils.sheet_to_json(ws, {defval: ''}); // array of objects
+        const headers = json.length ? Object.keys(json[0]) : extractHeadersFromSheet(ws);
+        parsedFiles.push({
+          fileName: file.name,
+          headers: headers,
+          rows: json,
+          mapping: {} // sourceHeader -> target column or "__IGNORE__"
+        });
+        resolve();
+      };
+      reader.onerror = reject;
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  function extractHeadersFromSheet(ws) {
+    // fallback when sheet_to_json returned no rows
+    const ref = ws['!ref'];
+    if (!ref) return [];
+    const range = XLSX.utils.decode_range(ref);
+    const headers = [];
+    for (let C = range.s.c; C <= range.e.c; ++C) {
+      const cellAddress = XLSX.utils.encode_cell({r: range.s.r, c: C});
+      const cell = ws[cellAddress];
+      headers.push(cell ? String(cell.v).trim() : ('Column' + (C+1)));
+    }
+    return headers;
+  }
+
+  function renderFileMappings() {
+    if (!parsedFiles.length) {
+      fileMappingsDiv.innerHTML = 'No files selected yet.';
+      return;
+    }
+    const targetCols = cleanTargetCols();
+    // render per file
+    fileMappingsDiv.innerHTML = '';
+    parsedFiles.forEach((pf, fi) => {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'file-block';
+      const title = document.createElement('div');
+      title.innerHTML = `<strong>${fi+1}. ${pf.fileName}</strong> — detected headers: (${pf.headers.length})`;
+      wrapper.appendChild(title);
+
+      // mapping container
+      const mapContainer = document.createElement('div');
+      mapContainer.style.marginTop = '8px';
+
+      // build options for selects
+      const options = ['__IGNORE__', ...targetCols];
+      // if no targetCols yet, offer generic "Map to:" placeholder and allow typing? We'll still show Ignore + headers
+      pf.headers.forEach((hdr, hi) => {
+        const row = document.createElement('div');
+        row.className = 'mapping-row';
+
+        const hdrSpan = document.createElement('span');
+        hdrSpan.textContent = hdr;
+        row.appendChild(hdrSpan);
+
+        const select = document.createElement('select');
+        select.dataset.fileIndex = fi;
+        select.dataset.sourceHeader = hdr;
+
+        // if no target columns provided, still allow to choose "__IGNORE__" only for now
+        if (options.length === 1) {
+          const opt = document.createElement('option');
+          opt.value = '__IGNORE__';
+          opt.textContent = 'Ignore (no target columns provided)';
+          select.appendChild(opt);
+        } else {
+          options.forEach(op => {
+            const opt = document.createElement('option');
+            opt.value = op;
+            opt.textContent = (op === '__IGNORE__') ? 'Ignore' : op;
+            select.appendChild(opt);
+          });
+        }
+
+        // restore previous mapping if exists
+        if (pf.mapping[hdr]) select.value = pf.mapping[hdr];
+
+        select.addEventListener('change', (ev) => {
+          const fIdx = +ev.target.dataset.fileIndex;
+          const sh = ev.target.dataset.sourceHeader;
+          parsedFiles[fIdx].mapping[sh] = ev.target.value;
+        });
+
+        row.appendChild(select);
+        mapContainer.appendChild(row);
+      });
+
+      wrapper.appendChild(mapContainer);
+      fileMappingsDiv.appendChild(wrapper);
+    });
+  }
+
+  function autoPopulateMappings() {
+    const targetCols = cleanTargetCols();
+    if (!targetCols.length) {
+      alert('Enter target columns first (comma-separated) for auto-populate to work.');
+      return;
+    }
+    // For each file, try to map similar headers by simple case-insensitive name match
+    parsedFiles.forEach(pf => {
+      pf.headers.forEach(hdr => {
+        const normalized = hdr.toLowerCase().replace(/[^a-z0-9]/g,'');
+        let matched = '__IGNORE__';
+        for (const tc of targetCols) {
+          const tn = tc.toLowerCase().replace(/[^a-z0-9]/g,'');
+          if (tn && (tn === normalized || tn.includes(normalized) || normalized.includes(tn))) {
+            matched = tc; break;
+          }
+        }
+        pf.mapping[hdr] = matched;
+      });
+    });
+    log('Auto-populated mappings (please review).');
+  }
+
+  function createConsolidatedWorkbook(targetCols) {
+    // Build consolidated rows array (objects keyed by targetCols)
+    const consolidated = [];
+    parsedFiles.forEach(pf => {
+      // ensure mapping exists for headers (set to IGNORE if absent)
+      pf.headers.forEach(hdr => {
+        if (!pf.mapping.hasOwnProperty(hdr)) pf.mapping[hdr] = '__IGNORE__';
+      });
+
+      pf.rows.forEach(row => {
+        const out = {};
+        // initialize target columns to empty
+        targetCols.forEach(tc => out[tc] = '');
+        // map values
+        pf.headers.forEach(hdr => {
+          const mappedTo = pf.mapping[hdr];
+          if (!mappedTo || mappedTo === '__IGNORE__') return;
+          // if the header doesn't exist in row object, fallback to empty
+          const val = (row.hasOwnProperty(hdr) ? row[hdr] : '');
+          // if target already has value, keep first non-empty (or you can customize merge logic)
+          if (!out[mappedTo] && (val !== null && val !== undefined && String(val).trim() !== '')) {
+            out[mappedTo] = val;
+          } else if (out[mappedTo] === '' && (val !== null && val !== undefined)) {
+            out[mappedTo] = val;
+          } else {
+            // if already value exists and you want to append, uncomment below
+            // out[mappedTo] = out[mappedTo] ? (out[mappedTo] + ' | ' + val) : val;
+          }
+        });
+        // if all target columns empty, skip (optionally)
+        const anyNonEmpty = targetCols.some(tc => out[tc] !== '' && out[tc] !== null && out[tc] !== undefined);
+        if (anyNonEmpty) consolidated.push(out);
+      });
+    });
+
+    if (!consolidated.length) {
+      if (!confirm('No data found after mapping. Do you still want to create an empty sheet?')) return;
+    }
+
+    // Create worksheet and workbook
+    const ws = XLSX.utils.json_to_sheet(consolidated, {header: targetCols});
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Consolidated');
+
+    // Trigger download
+    const fname = 'consolidated_' + (new Date()).toISOString().replace(/[:.]/g,'-') + '.xlsx';
+    XLSX.writeFile(wb, fname);
+    log('Downloaded: ' + fname);
+  }
+
+</script>
+</body>
+</html>
